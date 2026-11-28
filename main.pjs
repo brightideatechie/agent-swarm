@@ -1,0 +1,15 @@
+aiTextPlugin = {import:ai-text-plugin}
+superFetch = {import:super-fetch-plugin}
+textToImagePlugin = {import:text-to-image-plugin}
+uploadPlugin = {import:upload-plugin}
+
+$meta
+  shortTitle = Agent Swarm
+  icon = https://user.uploads.dev/file/12a7b270119e49739960e594952e3868.png
+  header
+    mode = minimal
+  async dynamic(inputs) =>
+    return {
+      title: `Agent Swarm (online, free, no sign-up, unlimited)`,
+      description: `Agent Swarm — chat with a team of AI agents that browse the web, coordinate in a shared main thread, and complete multi-step tasks. Free, online, no login, unlimited messages. Breakout threads per agent, head-agent-in-charge mode, customizable workspace.`,
+    };
