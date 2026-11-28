@@ -5,6 +5,7 @@
 // State: localStorage["agent-swarm-v1"]. Browsing: root.superFetch + live iframe.
 
 const LS_KEY = "agent-swarm-v1";
+import * as swarmBackend from "./supabase.js";
 const WAKE_PREF_KEY = "agent-swarm-wakelock"; // "on" = keep screen awake while swarm runs
 let __wakeLock = null; // active WakeLockSentinel, if held
 
@@ -112,7 +113,7 @@ function defaultBranding() {
 function defaultLayout() {
   return {
     left: 264, right: 400, // resizable panel widths (px)
-    toolbar: ["spawn", "startAll", "pauseAll", "away", "toolbox"], // quick row (line 2); everything else lives in the menus above
+    toolbar: ["spawn", "startAll", "pauseAll", "away", "toolbox", "account"], // quick row (line 2); everything else lives in the menus above
     components: { roster: true, activity: true }, // toggleable modules
   };
 }
@@ -1358,7 +1359,7 @@ const SWARM_MENUS = [
   { id: "swarm", label: "🤖 Swarm", tools: ["startAll", "pauseAll", "away", "modes", "swarms"] },
   { id: "agents", label: "＋ Agents", tools: ["spawn", "skills", "memory", "history"] },
   { id: "tools", label: "🧰 Tools", tools: ["toolbox", "bridge", "hermes", "github"] },
-  { id: "workspace", label: "🛠️ Workspace", tools: ["brand", "components", "toolbarBtn", "app"] },
+  { id: "workspace", label: "🛠️ Workspace", tools: ["brand", "components", "toolbarBtn", "app", "account"] },
 ];
 TOOLBAR_TOOLS = [
   { id: "away", menu: "swarm", label: () => (state.away ? "🌙 Away: ON" : "🌙 Away: off"), title: "User steps away — HAIC coordinates", cls: () => (state.away ? "warn on" : "warn"),
@@ -1385,6 +1386,7 @@ TOOLBAR_TOOLS = [
   { id: "bridge", menu: "tools", label: () => "🌐 External" + ((state.bridge.enabled || state.bridge.cloud) ? " ●" : ""), title: "Delegate to an outside agent (Claude Code, Codex, OpenClaw…) and let it coordinate with the swarm", onClick: () => showBridgeModal() },
   { id: "hermes", menu: "tools", label: () => "🧙 Hermes" + (state.bridge.hermesPaired ? " ●" : ""), title: "Step-by-step wizard: connect your Hermes agent to the bridge and bring it into the swarm", onClick: () => showHermesWizard() },
   { id: "github", menu: "tools", label: () => "🐙 GitHub" + (githubCfg().ready ? " ●" : ""), title: "Universal GitHub bridge: report via issues, deliver code via swarm/... branches + PRs", onClick: () => showGithubModal() },
+  { id: "account", menu: "workspace", label: () => backendAccountLabel(), title: "Supabase account — sign in, switch user, sign out", onClick: () => showAccountModal() },
   { id: "app", menu: "workspace", label: () => "📲 App", title: "Install this generator as an app + keep it running in the background", onClick: () => showAppModal() },
   { id: "brand", menu: "workspace", label: () => "🎨 Brand", title: "BITS branding: logo, colors, typography", onClick: () => showBrandModal() },
   { id: "components", menu: "workspace", label: () => "🧩 Modules", title: "Show/hide workspace modules", onClick: () => showComponentsModal() },
@@ -2529,6 +2531,208 @@ function githubLogPost(rec) {
   state.githubLog = state.githubLog.slice(0, 20);
   logHistory("swarm", "github", (rec.mode === "code" ? "PR" : "Issue") + (rec.number ? " #" + rec.number : "") + " " + rec.title + " → " + rec.url);
   save();
+}
+
+// ---------------- Supabase backend (shared project, account required) ----------------
+// Config: src/supabase-config.js (Project URL + anon public key — baked into the
+// generator so EVERY visitor shares the one backend). Auth is REQUIRED once the
+// config is filled in: the gate blocks the app until sign-in. Until then
+// (placeholder config), the app runs local-only and the gate offers "continue offline".
+let backendAccount = null; // { id, email, display } once signed in
+let backendConfigured = false;
+function backendAccountLabel() {
+  if (!backendConfigured) return "👤 Account ○";
+  if (!backendAccount) return "👤 Account";
+  const d = String(backendAccount.display || backendAccount.email || "Account");
+  return "👤 " + (d.length > 14 ? d.slice(0, 13) + "…" : d);
+}
+async function refreshBackendAccount() {
+  try {
+    if (!swarmBackend.isConfigured()) { backendConfigured = false; backendAccount = null; return null; }
+    backendConfigured = true;
+    backendAccount = await swarmBackend.currentAccount();
+  } catch { backendConfigured = true; backendAccount = null; }
+  try { renderTopbar(); } catch {}
+  return backendAccount;
+}
+function hideAuthGate() { try { document.querySelector("#swarmAuthGate")?.remove(); } catch {} }
+function showAuthGate(opts = {}) {
+  const mustAuth = opts.mustAuth !== false;
+  const notice = String(opts.notice || "");
+  if (document.querySelector("#swarmAuthGate")) return;
+  let mode = "in"; // in | up
+  const gate = document.createElement("div");
+  gate.id = "swarmAuthGate";
+  gate.style.cssText = "position:fixed;inset:0;z-index:400;display:flex;align-items:center;justify-content:center;background:#0E141B;padding:1rem;overflow-y:auto";
+  const paint = () => {
+    const up = mode === "up";
+    gate.innerHTML = `
+    <div style="margin:auto;flex-shrink:0;width:400px;max-width:100%;background:#171d23;border:1px solid #39424b;border-radius:12px;padding:1.2rem;font-family:inherit;color:#EAF0F6">
+      <div style="display:flex;align-items:center;gap:.5rem;margin-bottom:.3rem"><img src="${esc(BITS_MASCOT_URL)}" alt="" style="width:32px;height:32px;object-fit:contain"><b style="font-size:1rem">Agent Swarm</b><span class="bitsBadge">BITS</span></div>
+      <div style="font-size:.8rem;opacity:.8;margin-bottom:.7rem">${mustAuth ? "Sign in to your Agent Swarm account to continue." : "The Supabase backend is not configured yet — the app is running local-only."}${notice ? " " + esc(notice) : ""}</div>
+      <div style="display:flex;gap:.3rem;margin-bottom:.6rem">
+        <button data-m="in" style="flex:1;padding:.4rem;border-radius:8px;border:1px solid ${up ? "#39424b" : "#FEC705"};background:${up ? "#222a31" : "#333d46"};color:#EAF0F6">Sign in</button>
+        <button data-m="up" style="flex:1;padding:.4rem;border-radius:8px;border:1px solid ${up ? "#FEC705" : "#39424b"};background:${up ? "#333d46" : "#222a31"};color:#EAF0F6">Create account</button>
+      </div>
+      ${up ? `<input id="agName" placeholder="display name (e.g. Ada)" maxlength="40" style="width:100%;box-sizing:border-box;background:#0f1317;color:#EAF0F6;border:1px solid #39424b;border-radius:8px;padding:.5rem;margin-bottom:.4rem;font-size:.86rem">` : ""}
+      <input id="agEmail" type="email" autocomplete="email" placeholder="you@example.com" style="width:100%;box-sizing:border-box;background:#0f1317;color:#EAF0F6;border:1px solid #39424b;border-radius:8px;padding:.5rem;margin-bottom:.4rem;font-size:.86rem">
+      <input id="agPass" type="password" autocomplete="${up ? "new-password" : "current-password"}" placeholder="password (min 6 characters)" style="width:100%;box-sizing:border-box;background:#0f1317;color:#EAF0F6;border:1px solid #39424b;border-radius:8px;padding:.5rem;margin-bottom:.4rem;font-size:.86rem">
+      <div id="agMsg" style="min-height:1.3rem;font-size:.78rem;margin-bottom:.3rem;color:#ffb3b3"></div>
+      <button id="agGo" style="width:100%;padding:.55rem;border-radius:8px;border:1px solid #FEC705;background:#FEC705;color:#1a1200;font-weight:700;font-size:.9rem">${up ? "Create account" : "Sign in"}</button>
+      ${mustAuth ? "" : `<button id="agOffline" style="width:100%;margin-top:.4rem;padding:.5rem;border-radius:8px;border:1px solid #39424b;background:#222a31;color:#EAF0F6">Continue offline (local-only)</button>
+      <div style="font-size:.74rem;opacity:.75;margin-top:.6rem;line-height:1.6">To connect the backend:<br>1. Create a project at supabase.com<br>2. SQL Editor → run <code>src/supabase-schema.sql</code><br>3. Authentication → enable the Email provider<br>4. Paste the Project URL + anon key into <code>src/supabase-config.js</code></div>`}
+    </div>`;
+    gate.querySelectorAll("[data-m]").forEach((b) => { b.onclick = () => { mode = b.dataset.m; paint(); }; });
+    const go = async () => {
+      const msg = gate.querySelector("#agMsg");
+      const email = gate.querySelector("#agEmail").value.trim();
+      const pass = gate.querySelector("#agPass").value;
+      const nameEl = gate.querySelector("#agName");
+      const name = nameEl ? nameEl.value.trim() : "";
+      const say = (t, ok) => { msg.textContent = t; msg.style.color = ok ? "#9fe6a8" : "#ffb3b3"; };
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { say("Enter a valid email address."); return; }
+      if (pass.length < 6) { say("Password must be at least 6 characters."); return; }
+      if (up && !name) { say("Pick a display name."); return; }
+      say(up ? "Creating account…" : "Signing in…", true);
+      try {
+        if (up) {
+          const res = await swarmBackend.signUp(email, pass, name);
+          if (!res.session) { say("Account created — check your email for the confirmation link, then sign in.", true); mode = "in"; setTimeout(paint, 1800); return; }
+          await swarmBackend.ensureProfile(name);
+        } else {
+          await swarmBackend.signIn(email, pass);
+          await swarmBackend.ensureProfile("");
+        }
+        await refreshBackendAccount();
+        hideAuthGate();
+        renderTopbar();
+        postGroup("system", "system", `👤 Signed in as <b>${esc(backendAccount.email)}</b> — cloud saves live in 💾 Swarms → ☁️ Cloud.`);
+        logHistory("swarm", "auth", "signed in as " + backendAccount.email);
+      } catch (e) { say("⚠ " + (e.message || e)); }
+    };
+    gate.querySelector("#agGo").onclick = go;
+    gate.querySelector("#agPass").onkeydown = (e) => { if (e.key === "Enter") go(); };
+    const off = gate.querySelector("#agOffline");
+    if (off) off.onclick = () => { hideAuthGate(); postGroup("system", "system", "📴 Backend not configured — running local-only. Data stays in this browser."); };
+  };
+  paint();
+  document.body.appendChild(gate);
+}
+async function initBackendAuth() {
+  let configured = false;
+  try { configured = swarmBackend.isConfigured(); } catch { configured = false; }
+  backendConfigured = configured;
+  if (!configured) { showAuthGate({ mustAuth: false }); return; }
+  let session = null, netErr = null;
+  try { session = await swarmBackend.getSession(); } catch (e) { netErr = e; console.warn("backend session check failed", e); }
+  if (session) { await refreshBackendAccount(); return; }
+  try { swarmBackend.onAuthChange(async (s) => { if (s) { hideAuthGate(); await refreshBackendAccount(); } }); } catch {}
+  showAuthGate({ mustAuth: !netErr, notice: netErr ? "Could not reach Supabase (" + (netErr.message || netErr) + ") — you can continue offline." : "" });
+}
+function showAccountModal() {
+  const { bg, body } = modalShell("👤 Account — Supabase backend");
+  if (!backendConfigured) {
+    body.innerHTML = `<div style="font-size:.82rem;line-height:1.7">Backend not configured yet.<br><br>1. Create a project at <b>supabase.com</b><br>2. SQL Editor → run <code>src/supabase-schema.sql</code> (creates <code>profiles</code> + <code>swarms</code> with row-level security)<br>3. Authentication → enable the <b>Email</b> provider<br>4. Paste the Project URL + anon public key into <code>src/supabase-config.js</code>, then reload.<br><br>Never use the <code>service_role</code> key in the app — it bypasses all security.</div>`;
+    return;
+  }
+  if (!backendAccount) {
+    body.innerHTML = `<div style="font-size:.82rem;margin-bottom:.5rem">You're signed out. The swarm requires an account.</div><button id="acIn" style="background:var(--bits-primary);border:1px solid var(--bits-primary);color:#1a1200;font-weight:700;border-radius:8px;padding:.5rem 1rem">Sign in / create account</button>`;
+    body.querySelector("#acIn").onclick = () => { bg.remove(); showAuthGate({ mustAuth: true }); };
+    return;
+  }
+  body.innerHTML = `
+  <div style="font-size:.82rem;margin-bottom:.4rem">Signed in as <b>${esc(backendAccount.email)}</b></div>
+  <label style="font-size:.76rem;opacity:.8">display name</label>
+  <input id="acName" value="${esc(backendAccount.display || "")}" maxlength="40">
+  <div id="acMsg" style="font-size:.78rem;min-height:1.2rem"></div>
+  <div class="bRow"><button id="acSave">save name</button><button id="acOut">sign out</button></div>`;
+  const say = (t, ok) => { const m = body.querySelector("#acMsg"); m.textContent = t; m.style.color = ok ? "#9fe6a8" : "#ffb3b3"; };
+  body.querySelector("#acSave").onclick = async () => {
+    const v = body.querySelector("#acName").value.trim().slice(0, 40);
+    if (!v) { say("Name can't be empty."); return; }
+    try { await swarmBackend.ensureProfile(v); await refreshBackendAccount(); say("Saved ✓", true); }
+    catch (e) { say("⚠ " + (e.message || e)); }
+  };
+  body.querySelector("#acOut").onclick = async () => {
+    if (!confirm("Sign out? The app will lock until you sign in again.")) return;
+    try { await swarmBackend.signOut(); } catch (e) { say("⚠ " + (e.message || e)); return; }
+    backendAccount = null; bg.remove(); renderTopbar(); showAuthGate({ mustAuth: true });
+  };
+}
+function loadSnapshotIntoState(s) {
+  state.agents = JSON.parse(JSON.stringify(s.agents));
+  state.agents.forEach(ensureAgentShape);
+  state.group = JSON.parse(JSON.stringify(s.group));
+  state.swarmMemory = JSON.parse(JSON.stringify(s.swarmMemory));
+  state.swarmHistory = JSON.parse(JSON.stringify(s.swarmHistory || []));
+  if (s.modes) { state.modes = s.modes; state.activeModeId = s.activeModeId || "command"; }
+  if (s.skills) state.skills = s.skills;
+  state.selectedAgentId = state.agents[0]?.id || null;
+  state.haicId = null;
+  save(); renderAll();
+}
+async function renderCloudSection(body, afterEl) {
+  const cloud = document.createElement("div");
+  cloud.className = "modeCard";
+  cloud.innerHTML = `<b>☁️ Cloud (Supabase)</b><div id="clBody" style="font-size:.78rem;opacity:.85;margin-top:.3rem">connecting…</div>`;
+  body.insertBefore(cloud, afterEl ? afterEl.nextSibling : null);
+  const el = cloud.querySelector("#clBody");
+  if (!backendConfigured) { el.innerHTML = `Backend not configured — see 👤 Account for setup steps. Local saves below still work.`; return; }
+  if (!backendAccount) {
+    el.innerHTML = `<button id="clIn">Sign in to use cloud saves</button>`;
+    el.querySelector("#clIn").onclick = () => showAuthGate({ mustAuth: true });
+    return;
+  }
+  el.innerHTML = `<div style="display:flex;gap:.35rem;margin-bottom:.4rem"><input id="clName" placeholder="e.g. Keyboard-research crew v1" style="flex-grow:1"><button id="clGo" style="background:var(--bits-primary);border-color:var(--bits-primary);color:#1a1200;font-weight:700">save to cloud</button></div><div id="clList">loading…</div>`;
+  const listEl = el.querySelector("#clList");
+  const paintList = async () => {
+    let rows = [];
+    try { rows = await swarmBackend.cloudList(); }
+    catch (e) { listEl.innerHTML = `⚠ Cloud load failed: ${esc(e.message || e)}`; return; }
+    listEl.innerHTML = rows.length ? "" : `<div style="opacity:.65">No cloud saves yet — your swarms appear here, loadable on any device you sign in on.</div>`;
+    for (const r of rows) {
+      const d = document.createElement("div");
+      d.style.cssText = "display:flex;gap:.35rem;align-items:center;background:#0f1317;border:1px solid #2a3138;border-radius:8px;padding:.35rem .5rem;margin-bottom:.3rem";
+      d.innerHTML = `<b style="flex-grow:1">☁️ ${esc(r.name)}</b><span style="font-size:.68rem;opacity:.6">${esc(new Date(r.updated_at || r.created_at).toLocaleString())}</span> <button data-a="load">↩ load</button> <button data-a="del">✕</button>`;
+      d.querySelector('[data-a="load"]').onclick = async () => {
+        if (!confirm(`Load cloud swarm "${r.name}"? Current unsaved swarm state will be replaced.`)) return;
+        try {
+          const full = await swarmBackend.cloudLoad(r.id);
+          loadSnapshotIntoState(full.snapshot);
+          try {
+            const b = full.snapshot && full.snapshot.bridge;
+            if (b && typeof b.hermesPaired === "boolean") {
+              state.bridge = state.bridge || defaultBridge();
+              state.bridge.hermesPaired = b.hermesPaired;
+              if (b.extName) state.bridge.extName = b.extName;
+              save(); renderTopbar();
+            }
+          } catch {}
+          postGroup("system", "system", `↩ Loaded cloud swarm <b>${esc(r.name)}</b> — experience restored.`);
+          logHistory("swarm", "cloud-load", "loaded cloud swarm " + r.name);
+        } catch (e) { alert("Cloud load failed: " + (e.message || e)); }
+      };
+      d.querySelector('[data-a="del"]').onclick = async () => {
+        if (!confirm(`Delete cloud swarm "${r.name}"?`)) return;
+        try { await swarmBackend.cloudDelete(r.id); paintList(); }
+        catch (e) { alert("Cloud delete failed: " + (e.message || e)); }
+      };
+      listEl.appendChild(d);
+    }
+  };
+  el.querySelector("#clGo").onclick = async () => {
+    const nameInput = el.querySelector("#clName");
+    try {
+      const snap = swarmSnapshot(nameInput.value);
+      try { snap.bridge = { hermesPaired: !!(state.bridge && state.bridge.hermesPaired), extName: (state.bridge && state.bridge.extName) || "Hermes" }; } catch {}
+      await swarmBackend.cloudSave(snap.name, snap);
+      logHistory("swarm", "cloud-save", "swarm saved to cloud as " + snap.name);
+      postGroup("system", "system", `☁️ Swarm saved to your cloud account as <b>${esc(snap.name)}</b> — load it on any signed-in device.`);
+      nameInput.value = "";
+      paintList();
+    } catch (e) { alert("Cloud save failed: " + (e.message || e)); }
+  };
+  paintList();
 }
 
 function copyText(t, btn) {
@@ -3735,6 +3939,8 @@ function showSwarmsModal() {
       logHistory("user", "save", "saved swarm " + snap.name);
       postGroup("system", "system", `💾 Swarm saved as <b>${esc(snap.name)}</b> (${snap.agents.length} agents, ${snap.swarmMemory.facts.length + snap.swarmMemory.lessons.length} collective memories).`);
     };
+    renderCloudSection(body, saver);
+
     (state.swarms || []).slice().reverse().forEach((s) => {
       const card = document.createElement("div");
       card.className = "modeCard";
@@ -3745,16 +3951,8 @@ function showSwarmsModal() {
 <div class="bRow" style="margin-top:.3rem"><button data-a="load">↩ load (replace current)</button><button data-a="exp">⬇ export</button><button data-a="del">✕</button></div>`;
       card.querySelector('[data-a="load"]').onclick = () => {
         if (!confirm(`Load "${s.name}"? Current unsaved swarm state will be replaced.`)) return;
-        state.agents = JSON.parse(JSON.stringify(s.agents));
-        state.agents.forEach(ensureAgentShape);
-        state.group = JSON.parse(JSON.stringify(s.group));
-        state.swarmMemory = JSON.parse(JSON.stringify(s.swarmMemory));
-        state.swarmHistory = JSON.parse(JSON.stringify(s.swarmHistory || []));
-        if (s.modes) { state.modes = s.modes; state.activeModeId = s.activeModeId || "command"; }
-        if (s.skills) state.skills = s.skills;
-        state.selectedAgentId = state.agents[0]?.id || null;
-        state.haicId = null;
-        save(); renderAll(); bg.remove();
+        loadSnapshotIntoState(s);
+        bg.remove();
         postGroup("system", "system", `↩ Loaded saved swarm <b>${esc(s.name)}</b> — experience restored.`);
         logHistory("swarm", "load", "loaded saved swarm " + s.name);
       };
@@ -3793,6 +3991,7 @@ window.__swarm = {
   ensureAgentShape, addAgentMemory, addSwarmMemory, logHistory,
   bridgeSnapshot, buildExternalBrief, processExternalMessage, bridgePollTick,
   githubCfg, githubTestConnection, githubPost, buildGithubBody, githubSlugify, showGithubModal,
+  showAccountModal, loadSnapshotIntoState, refreshBackendAccount, initBackendAuth,
 };
 
 // ---------------- boot ----------------
@@ -3823,6 +4022,7 @@ document.addEventListener("visibilitychange", () => {
   ensureShell();
   if (!agentById(state.selectedAgentId)) state.selectedAgentId = state.agents[0]?.id || null;
   renderAll();
+  try { await initBackendAuth(); } catch (e) { console.warn("backend auth init failed", e); }
   if (wakePref()) {
     try { await ensureWakeLock(); } catch {}
   }
