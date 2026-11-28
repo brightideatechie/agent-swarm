@@ -155,3 +155,36 @@ Message kinds: `note` 💬 · `task` 📌 (with `agent` → subtask) ·
   toggle (auto re-acquires on visible, pref in localStorage), bridge heartbeat
   status, auto re-poll on tab-visible, OS-specific notes (plugged in, Android
   battery Unrestricted, iPhone foreground).
+
+## Supabase backend (shared project, account required)
+
+The app runs local-only (localStorage) until the backend is configured, then
+sign-in is REQUIRED (a gate blocks the app until auth).
+
+Setup (do once):
+
+1. Create a project at https://supabase.com
+2. Authentication → Sign In / Up → enable the **Email** provider.
+   Leave "Confirm email" ON for production; turn it OFF for frictionless
+   testing (the gate handles both cases).
+3. SQL Editor → paste + run `src/supabase-schema.sql`
+   (creates `profiles` + `swarms` tables with row-level security:
+   users only touch their own rows).
+4. Project Settings → API → copy the Project URL + **anon public key**
+   into `src/supabase-config.js`. NEVER use the `service_role` key.
+
+What you get:
+
+- 👤 Account (🛠️ Workspace menu): sign up / sign in / display name / sign out.
+- 💾 Swarms modal → ☁️ Cloud section: save whole-swarm snapshots
+  (agents + memories + history + skills + modes + Hermes pairing) to your
+  account, load them on any signed-in device, delete them.
+- Cloud saves travel with Hermes pairing (`bridge.hermesPaired` + name),
+  so a phone/laptop picks up the link state — the live bridge connection
+  itself still needs bridge.py running + one open swarm tab polling it.
+
+Files:
+
+- `src/supabase-config.js` — Project URL + anon key (placeholders = offline).
+- `src/supabase.js` — lazy client (CDN), auth + profiles + swarms API.
+- `src/supabase-schema.sql` — tables + RLS, run once in SQL Editor.
