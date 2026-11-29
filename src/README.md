@@ -188,3 +188,16 @@ Files:
 - `src/supabase-config.js` — Project URL + anon key (placeholders = offline).
 - `src/supabase.js` — lazy client (CDN), auth + profiles + swarms API.
 - `src/supabase-schema.sql` — tables + RLS, run once in SQL Editor.
+
+## Premium services (Tavily + Firecrawl + Gemini)
+
+Optional free-tier backends, keys kept in browser localStorage only:
+
+- 🔎 **Tavily** (1000 req/mo, no card) → cited answers in Scout search.
+- 📥 **Firecrawl** (1000 credits/mo, no card) → clean page markdown.
+- ✨ **Gemini** (Google AI Studio free tier) → `gemini_ask` second-opinion tool.
+
+Setup: 🧰 Tools → 🔌 Services — each tab is a 4-step wizard
+(account → key → paste → live test) plus a ✅ Checklist tab tracking this
+file (`src/SETUP_CHECKLIST.md`). Agents prefer these automatically and fall
+back to built-ins when unconfigured.
