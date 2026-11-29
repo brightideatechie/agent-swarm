@@ -118,6 +118,14 @@ function defaultLayout() {
   };
 }
 
+function defaultServices() {
+  return {
+    tavily: "",     // tvly-... — premium search answers (1000 req/mo free, no card)
+    firecrawl: "",  // fc-... — clean page markdown (1000 credits/mo free, no card)
+    gemini: "",     // AIza... — Google AI Studio fallback model + embeddings (free tier)
+  };
+}
+
 function defaultGithub() {
   return {
     token: "",          // fine-grained PAT — empty = bridge disabled ("not configured")
@@ -270,12 +278,13 @@ function skillPacks() {
 // Built-in executable toolbox (what agents can actually RUN, not just know)
 function builtinToolbox() {
   return [
-    { id: "search", icon: "🔎", name: "browser_search", desc: "DuckDuckGo search → clickable results.", usage: '{"type":"search","query":"..."}' },
+    { id: "search", icon: "🔎", name: "browser_search", desc: "Web search → cited answer + clickable results (Tavily when connected, else DuckDuckGo).", usage: '{"type":"search","query":"..."}' },
     { id: "navigate", icon: "🌐", name: "browser_navigate", desc: "Open a URL into the agent's tab (reader view + links).", usage: '{"type":"navigate","url":"https://…"}' },
     { id: "click", icon: "👆", name: "browser_click", desc: "Follow a tab link by index.", usage: '{"type":"click","index":0}' },
-    { id: "fetch", icon: "📥", name: "fetch_text", desc: "Fetch any URL to text (docs, APIs, raw files). CORS-safe.", usage: '{"type":"fetch","url":"https://…"}' },
+    { id: "fetch", icon: "📥", name: "fetch_text", desc: "Fetch any URL to clean markdown (Firecrawl when connected, else built-in reader). CORS-safe.", usage: '{"type":"fetch","url":"https://…"}' },
     { id: "calc", icon: "🧮", name: "calc", desc: "Precise math (budgets, dates, stats).", usage: '{"type":"calc","expr":"(1200-89)*1.07"}' },
     { id: "gen_image", icon: "🎨", name: "gen_image", desc: "Generate a mockup/diagram (posts URL in chat).", usage: '{"type":"gen_image","prompt":"landing page mockup, …"}' },
+    { id: "gemini", icon: "✨", name: "gemini_ask", desc: "Ask Google Gemini as a second-opinion model (needs free key in 🔌 Services).", usage: '{"type":"gemini_ask","prompt":"..."}' },
     { id: "group", icon: "💬", name: "group_message", desc: "Post to the main thread (findings, drafts, handoffs).", usage: '"group_message":"… (<120 words)"' },
     { id: "assign", icon: "📌", name: "assign_tasks", desc: "Delegate: [{agent,task}].", usage: '"assign_tasks":[{"agent":"Scout","task":"…"}]' },
     { id: "memory", icon: "🧠", name: "memory_add", desc: "Save a durable fact.", usage: '"memory_add":"one sentence"' },
@@ -449,6 +458,7 @@ let state = loadState() || {
   swarms: [],
   mcp: { servers: [] },
   github: defaultGithub(),
+  services: defaultServices(),
   githubLog: [],
 };
 // merge newer defaults into saved states (backwards compatible)
@@ -478,6 +488,8 @@ if (!state.bridge) state.bridge = defaultBridge();
 else state.bridge = Object.assign(defaultBridge(), state.bridge);
 if (!state.github) state.github = defaultGithub();
 else state.github = Object.assign(defaultGithub(), state.github);
+if (!state.services) state.services = defaultServices();
+else state.services = Object.assign(defaultServices(), state.services);
 if (!Array.isArray(state.githubLog)) state.githubLog = [];
 if (!state.modes || !state.modes.command) {
   const keep = state.modes || {};
@@ -669,6 +681,10 @@ function extractPage(html, baseUrl) {
 }
 
 async function fetchAndParse(url) {
+  if (servicesCfg().firecrawl.ready) {
+    try { return await firecrawlArticle(url); }
+    catch (e) { console.warn("firecrawl failed, falling back to built-in reader", e); }
+  }
   const r = getRoot();
   const sf = r.superFetch;
   const fetcher = sf ? (u) => sf(u) : (u) => fetch(u);
@@ -719,6 +735,21 @@ async function browserSearch(agent, query) {
   const b = agent.browser;
   b.loading = true; b.error = ""; renderBrowserIfSelected(agent);
   try {
+    if (servicesCfg().tavily.ready) {
+      try {
+        const t = await tavilySearch(query, { maxResults: 8 });
+        b.url = "tavily:" + query;
+        b.title = "🔎 Tavily: " + query;
+        b.text = (t.answer ? `Answer: ${t.answer}\n\n` : "") + t.results.slice(0, 12).map((r, i) => `[${i}] ${r.title} — ${r.snippet}`).join("\n");
+        if (!b.text) b.text = `No Tavily results for "${query}".`;
+        b.links = t.results.slice(0, 40).map((r) => ({ label: r.title, url: r.url }));
+        b.history = b.history.slice(0, b.hIndex + 1);
+        b.history.push(b.url);
+        b.hIndex = b.history.length - 1;
+        addLog(agent, `🔎 Tavily searched "${query}" → ${t.results.length} results`);
+        return;
+      } catch (e) { console.warn("tavily failed, falling back to DuckDuckGo", e); }
+    }
     const searchUrl = "https://lite.duckduckgo.com/lite/?q=" + encodeURIComponent(query);
     const r = getRoot();
     const sf = r.superFetch;
@@ -908,7 +939,7 @@ OTHER AGENTS:
 ${otherAgentsLine(agent.id)}
 
 RULES:
-- Prefer doing over asking. Your toolbox: browser_action search/navigate/click for the web, fetch for docs/APIs/raw files, calc for precise math, gen_image for mockups, github to report results / deliver code to the user's GitHub repo. Use search first, then navigate/click by index.
+- Prefer doing over asking. Your toolbox: browser_action search/navigate/click for the web (Tavily answers when connected), fetch for docs/APIs/raw files (Firecrawl markdown when connected), calc for precise math, gen_image for mockups, gemini_ask for a second-opinion model, github to report results / deliver code to the user's GitHub repo. Use search first, then navigate/click by index.
 - FIELD WORK: you have no shell. For files/builds/tests/screenshots: post a group_message starting with "FIELD TASK:" (who should run it, exact paths/commands/expected output) so the 🌐 External Field Agent can claim it.
 - Post progress to group_message ONLY when you have something new: findings with URLs, a draft, code + verification steps, a handoff (@Name), a blocker, or completion. Otherwise null. Keep group messages under 120 words.
 - private_message is for 1:1 breakout replies. Usually null unless the user spoke to you privately.
@@ -916,10 +947,11 @@ RULES:
 - NEVER invent URLs, APIs, SHAs, or test results. Only cite URLs from your tab links or the group chat.
 - Mark task_status "done" only when the deliverable is actually in the chat. "blocked" only with a concrete reason + what you need.
 - GITHUB DELIVERY: only use the github browser_action when the user asked for a GitHub post/delivery (or your task explicitly says so). report = opens an issue; code = commits files[] ({path, content} — required) to a dedicated swarm/... branch and opens a PR into the base branch. Omit mode to auto-pick (files → code, else report). If it fails with "not configured", tell the user to open 🐙 GitHub in the 🧰 Tools menu and connect their own repo.
+  - PREMIUM SERVICES: search/fetch automatically use Tavily + Firecrawl when the user connects keys in 🧰 Tools → 🔌 Services (better answers + clean markdown, automatic fallback otherwise). gemini_ask queries Google Gemini as a second-opinion model — use it when you want a fresh take or the main model is stuck. If it fails with "not configured", tell the user to open 🧰 Tools → 🔌 Services and follow the 4-step setup.
 - LEARNING: when you pick up a durable fact about the user/task/domain, set memory_add to one sentence. When you learn a reusable skill, set learned_skill to its name. When something belongs in swarm memory, set swarm_memory_add (HAIC approves non-HAIC proposals).
 
 Respond with JSON ONLY (no markdown fences, no commentary):
-{"thinking":"...","group_message":"...|null","private_message":"...|null","browser_action":null|{"type":"search","query":"..."}|{"type":"navigate","url":"..."}|{"type":"click","index":0}|{"type":"fetch","url":"..."}|{"type":"calc","expr":"(1200-89)*1.07"}|{"type":"gen_image","prompt":"..."}|{"type":"github","mode":"report|code","title":"short description","task":"what you were asked","result":"full output","files":[{"path":"src/x.js","content":"..."}] ,"next":"what should happen next","type":"research|code|schema|prompt|status","confidence":"high|medium|low","branch":"short-task-name"},"assign_tasks":[{"agent":"Name","task":"..."}],"task_status":"working|done|blocked","status_note":"<=8 words","learned_skill":"...|null","memory_add":"...|null","swarm_memory_add":"...|null"}`;
+{"thinking":"...","group_message":"...|null","private_message":"...|null","browser_action":null|{"type":"search","query":"..."}|{"type":"navigate","url":"..."}|{"type":"click","index":0}|{"type":"fetch","url":"..."}|{"type":"gemini_ask","prompt":"..."}|{"type":"calc","expr":"(1200-89)*1.07"}|{"type":"gen_image","prompt":"..."}|{"type":"github","mode":"report|code","title":"short description","task":"what you were asked","result":"full output","files":[{"path":"src/x.js","content":"..."}] ,"next":"what should happen next","type":"research|code|schema|prompt|status","confidence":"high|medium|low","branch":"short-task-name"},"assign_tasks":[{"agent":"Name","task":"..."}],"task_status":"working|done|blocked","status_note":"<=8 words","learned_skill":"...|null","memory_add":"...|null","swarm_memory_add":"...|null"}`;
 }
 
 function extractJson(text) {
@@ -1008,6 +1040,26 @@ async function agentStep(agentId, opts = {}) {
               const tag = `\n\n🎨 image: ![${esc(prompt.slice(0, 60))}](${url})`;
               plan.group_message = (plan.group_message ? plan.group_message + tag : `Generated image for "${prompt}": ${url}`);
             } catch (e) { addLog(agent, "⚠️ gen_image failed: " + (e.message || e)); }
+          }
+        }
+        else if (ba.type === "gemini_ask" || ba.type === "gemini") {
+          const prompt = String(ba.prompt || ba.query || "").slice(0, 4000);
+          if (!prompt) { addLog(agent, "⚠️ gemini_ask needs a prompt"); }
+          else {
+            try {
+              addLog(agent, "✨ asking Gemini…");
+              const ans = await geminiGenerate(prompt);
+              addLog(agent, "✨ Gemini answered");
+              agent.memory = agent.memory || blankMemory();
+              agent.memory.short.push({ text: `gemini: ${prompt.slice(0, 80)} → ${ans.slice(0, 200)}`, by: agent.name, ts: now() });
+              if (agent.memory.short.length > 24) agent.memory.short = agent.memory.short.slice(-24);
+              const tag = `\n\n✨ Gemini: ${ans.slice(0, 1500)}`;
+              plan.group_message = plan.group_message ? plan.group_message + tag : `✨ Gemini answer to "${prompt.slice(0, 80)}":\n${ans.slice(0, 1500)}`;
+            } catch (e) {
+              addLog(agent, "⚠️ gemini failed: " + (e.message || e));
+              const warn = `⚠️ gemini_ask failed: ${e.message || e}`;
+              plan.group_message = plan.group_message ? plan.group_message + "\n\n" + warn : warn;
+            }
           }
         }
         else if (["github", "github_report", "report_to_github", "github_bridge_post"].includes(ba.type)) {
@@ -1358,7 +1410,7 @@ function ensureShell() {
 const SWARM_MENUS = [
   { id: "swarm", label: "🤖 Swarm", tools: ["startAll", "pauseAll", "away", "modes", "swarms"] },
   { id: "agents", label: "＋ Agents", tools: ["spawn", "skills", "memory", "history"] },
-  { id: "tools", label: "🧰 Tools", tools: ["toolbox", "bridge", "hermes", "github"] },
+  { id: "tools", label: "🧰 Tools", tools: ["toolbox", "bridge", "hermes", "github", "services"] },
   { id: "workspace", label: "🛠️ Workspace", tools: ["brand", "components", "toolbarBtn", "app", "account"] },
 ];
 TOOLBAR_TOOLS = [
@@ -1387,6 +1439,7 @@ TOOLBAR_TOOLS = [
   { id: "hermes", menu: "tools", label: () => "🧙 Hermes" + (state.bridge.hermesPaired ? " ●" : ""), title: "Step-by-step wizard: connect your Hermes agent to the bridge and bring it into the swarm", onClick: () => showHermesWizard() },
   { id: "github", menu: "tools", label: () => "🐙 GitHub" + (githubCfg().ready ? " ●" : ""), title: "Universal GitHub bridge: report via issues, deliver code via swarm/... branches + PRs", onClick: () => showGithubModal() },
   { id: "account", menu: "workspace", label: () => backendAccountLabel(), title: "Supabase account — sign in, switch user, sign out", onClick: () => showAccountModal() },
+  { id: "services", menu: "tools", label: () => "🔌 Services" + (servicesReady() ? " ●" : ""), title: "Premium backends: Tavily search, Firecrawl reader, Gemini model — guided setup + tests", onClick: () => showServicesModal() },
   { id: "app", menu: "workspace", label: () => "📲 App", title: "Install this generator as an app + keep it running in the background", onClick: () => showAppModal() },
   { id: "brand", menu: "workspace", label: () => "🎨 Brand", title: "BITS branding: logo, colors, typography", onClick: () => showBrandModal() },
   { id: "components", menu: "workspace", label: () => "🧩 Modules", title: "Show/hide workspace modules", onClick: () => showComponentsModal() },
@@ -3974,6 +4027,189 @@ function showSwarmsModal() {
   render();
 }
 
+// ---------------- Premium services (Tavily + Firecrawl + Gemini) ----------------
+// Keys live ONLY in this browser (state.services → localStorage), same pattern as
+// the GitHub PAT — never in the repo. Agents prefer these backends automatically,
+// with silent fallback to built-in DuckDuckGo search / reader when unconfigured.
+function servicesCfg() {
+  const s = state.services || {};
+  const t = String(s.tavily || "").trim(), f = String(s.firecrawl || "").trim(), g = String(s.gemini || "").trim();
+  return {
+    tavily: { key: t, ready: t.length > 10 },
+    firecrawl: { key: f, ready: f.length > 10 },
+    gemini: { key: g, ready: g.length > 20 },
+  };
+}
+function servicesReady() { const c = servicesCfg(); return c.tavily.ready || c.firecrawl.ready || c.gemini.ready; }
+function svcFetch(url, opts) {
+  const r = getRoot();
+  return (r.superFetch ? r.superFetch(url, opts) : fetch(url, opts));
+}
+async function tavilySearch(query, opts = {}) {
+  const { key } = servicesCfg().tavily;
+  if (!key) throw new Error("Tavily not configured (🧰 Tools → 🔌 Services).");
+  const res = await svcFetch("https://api.tavily.com/search", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ api_key: key, query: String(query).slice(0, 400), search_depth: "advanced", max_results: opts.maxResults || 6, include_answer: true, include_raw_content: false }),
+  });
+  if (!res.ok) throw new Error("Tavily HTTP " + res.status);
+  const j = await res.json();
+  const results = (j.results || []).filter((r) => r.url).map((r) => ({ title: String(r.title || r.url).slice(0, 120), url: r.url, snippet: String(r.content || "").slice(0, 400) }));
+  if (!results.length) throw new Error("Tavily returned no results");
+  return { answer: String(j.answer || "").slice(0, 800), results };
+}
+async function firecrawlArticle(url) {
+  const { key } = servicesCfg().firecrawl;
+  if (!key) throw new Error("Firecrawl not configured (🧰 Tools → 🔌 Services).");
+  const res = await svcFetch("https://api.firecrawl.dev/v1/scrape", {
+    method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
+    body: JSON.stringify({ url, formats: ["markdown"], onlyMainContent: true }),
+  });
+  if (!res.ok) throw new Error("Firecrawl HTTP " + res.status);
+  const j = await res.json();
+  const md = String((j.data && j.data.markdown) || "");
+  if (md.length < 40) throw new Error("Firecrawl returned an empty page");
+  const links = [];
+  const seen = new Set();
+  md.replace(/\[([^\]]{1,90})\]\((https?:[^)\s]+)\)/g, (m, label, href) => {
+    try {
+      const abs = new URL(href, url).href;
+      if (!seen.has(abs) && links.length < 60) { seen.add(abs); links.push({ label: String(label).trim(), url: abs }); }
+    } catch {}
+    return m;
+  });
+  const h1 = md.match(/^#\s+(.+)$/m);
+  return { title: (h1 ? h1[1].trim().slice(0, 140) : url), text: md.slice(0, 12000), links };
+}
+const GEMINI_MODEL = "gemini-2.0-flash";
+async function geminiGenerate(prompt, opts = {}) {
+  const { key } = servicesCfg().gemini;
+  if (!key) throw new Error("Gemini not configured (🧰 Tools → 🔌 Services).");
+  const res = await svcFetch("https://generativelanguage.googleapis.com/v1beta/models/" + (opts.model || GEMINI_MODEL) + ":generateContent?key=" + encodeURIComponent(key), {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: String(prompt).slice(0, 12000) }] }], generationConfig: { maxOutputTokens: opts.maxTokens || 1024, temperature: opts.temperature === undefined ? 0.7 : opts.temperature } }),
+  });
+  if (!res.ok) {
+    const t = await res.text().catch(() => "");
+    throw new Error("Gemini HTTP " + res.status + (res.status === 400 ? " (bad key or model)" : res.status === 429 ? " (quota — retry later)" : "") + " " + t.slice(0, 120));
+  }
+  const j = await res.json();
+  const parts = (((j.candidates || [])[0] || {}).content || {}).parts || [];
+  const text = parts.map((p) => p.text || "").join("").trim();
+  if (!text) throw new Error("Gemini returned an empty response");
+  return text.slice(0, 4000);
+}
+// Guided setup wizard: account creation walkthrough + key + live test per service,
+// plus the full-project checklist. This IS the automated setup script.
+function showServicesModal(tab) {
+  const { body } = modalShell("🔌 Services — premium backends for your agents");
+  state.setupChecklist = state.setupChecklist || {};
+  const DEFS = [
+    { id: "tavily", icon: "🔎", name: "Tavily", tagline: "Premium search answers for Scout — cited, agent-ready.", free: "1,000 requests/month free · no credit card required", url: "https://tavily.com/", prefix: "tvly-", placeholder: "tvly-…",
+      where: "Dashboard → API Keys → Copy (starts with tvly-).",
+      powers: "browser_search returns an AI answer + cited sources instead of raw DuckDuckGo links." },
+    { id: "firecrawl", icon: "📥", name: "Firecrawl", tagline: "Any page → clean markdown, JS rendered.", free: "1,000 credits/month free · no credit card required", url: "https://www.firecrawl.dev/", prefix: "fc-", placeholder: "fc-…",
+      where: "Dashboard → API Keys → Copy (starts with fc-). Testing below uses ~1 credit.",
+      powers: "browser_navigate + fetch_text return clean article markdown with links, even on JS-heavy pages." },
+    { id: "gemini", icon: "✨", name: "Google Gemini", tagline: "Second-opinion model for agents + future memory embeddings.", free: "Free tier with a Google account · usage quotas apply", url: "https://aistudio.google.com/", keyUrl: "https://aistudio.google.com/apikey", prefix: "AIza", placeholder: "AIza…",
+      where: "Google AI Studio → Get API Key → Create API key (starts with AIza).",
+      powers: "New gemini_ask agent tool + future pgvector memory embeddings. Never leaves this browser." },
+  ];
+  const CHECKS = [
+    ["sb-project", "Create the Supabase project", "supabase.com → New project (free tier)."],
+    ["sb-email", "Enable the Email auth provider", "Supabase → Authentication → Sign In/Up → Email ON."],
+    ["sb-sql", "Run src/supabase-schema.sql", "Supabase → SQL Editor → paste + Run (profiles + swarms + RLS)."],
+    ["sb-keys", "Paste Project URL + anon key", "src/supabase-config.js in the repo, then reload this page."],
+    ["sb-login", "Create your account + sign in", "Use the in-app gate → Create account (check email if confirmation is ON)."],
+    ["sb-cloud", "Cloud save + load on a 2nd device", "💾 Swarms → ☁️ Cloud → save here, load on your phone."],
+    ["svc-tavily", "Connect Tavily", "Tab ← step 1–4, ~2 min."],
+    ["svc-firecrawl", "Connect Firecrawl", "Tab ← step 1–4, ~2 min."],
+    ["svc-gemini", "Connect Gemini", "Tab ← step 1–4, ~2 min."],
+    ["vps", "Provision the Oracle ARM VM", "Always-Free Ampere (2 OCPU / 12 GB), Ubuntu 24.04 ARM, SSH working."],
+    ["vps-docker", "Install Docker + Compose on the VPS", "One-liner in the checklist file (src/SETUP_CHECKLIST.md §D)."],
+    ["vps-runner", "Runner tab live (Chromium + bridge.py)", "Generator page loaded headless, signed in, heartbeat row updating."],
+    ["ops-uptime", "UptimeRobot monitor on the runner", "50 monitors free — ping the heartbeat endpoint every 5 min."],
+    ["ops-telegram", "Telegram done-pings (optional)", "BotFather → bot token → runner env; Away-mode pings to your phone."],
+  ];
+  let active = tab && (DEFS.some((d) => d.id === tab) || tab === "checklist") ? tab : "tavily";
+  const render = () => {
+    body.innerHTML = "";
+    const tabs = document.createElement("div");
+    tabs.className = "histTabs";
+    [...DEFS.map((d) => ({ id: d.id, label: d.icon + " " + d.name })), { id: "checklist", label: "✅ Checklist" }].forEach((t) => {
+      const b = document.createElement("button");
+      b.textContent = t.label;
+      if (t.id === active) b.className = "on";
+      b.onclick = () => { active = t.id; render(); };
+      tabs.appendChild(b);
+    });
+    body.appendChild(tabs);
+    const cfg = servicesCfg();
+    if (active === "checklist") {
+      const done = CHECKS.filter(([id]) => state.setupChecklist[id]).length;
+      const head = document.createElement("div");
+      head.style.cssText = "font-size:.82rem;margin-bottom:.5rem";
+      head.innerHTML = `<b>Full-project setup — ${done}/${CHECKS.length} done.</b> <span style="opacity:.7">Ticks persist in this browser. Full details: <code>src/SETUP_CHECKLIST.md</code> in the repo.</span>`;
+      body.appendChild(head);
+      CHECKS.forEach(([id, label, hint]) => {
+        const row = document.createElement("div");
+        row.className = "skillRow";
+        const svcTab = id.startsWith("svc-") ? id.slice(4) : null;
+        row.innerHTML = `<input type="checkbox" ${state.setupChecklist[id] ? "checked" : ""} style="width:auto;margin-top:.2rem"><div style="flex-grow:1"><b>${esc(label)}</b><div style="opacity:.7;font-size:.76rem">${esc(hint)}</div></div>${svcTab ? `<button data-a="go">open →</button>` : ""}`;
+        row.querySelector("input").onchange = (e) => { state.setupChecklist[id] = e.target.checked; save(); render(); };
+        const go = row.querySelector('[data-a="go"]');
+        if (go) go.onclick = () => { active = svcTab; render(); };
+        body.appendChild(row);
+      });
+      return;
+    }
+    const d = DEFS.find((x) => x.id === active);
+    const cur = cfg[d.id] || { key: "", ready: false };
+    const wrap = document.createElement("div");
+    wrap.innerHTML = `
+    <div style="font-size:.85rem;margin-bottom:.3rem"><b>${d.icon} ${esc(d.name)}</b> — ${esc(d.tagline)}</div>
+    <div style="font-size:.76rem;opacity:.8;margin-bottom:.5rem">${esc(d.free)} · Powers: ${esc(d.powers)}</div>
+    <div style="font-size:.8rem;line-height:1.7;background:#0f1317;border:1px solid #2a3138;border-radius:8px;padding:.55rem .7rem;margin-bottom:.5rem">
+      <b>Step 1 — create your account:</b> open <a href="${esc(d.url)}" target="_blank" rel="noopener" style="color:#7db8ff">${esc(d.url)}</a> → Sign up (free tier).<br>
+      <b>Step 2 — get the key:</b> ${esc(d.where)}${d.keyUrl ? ` Key page: <a href="${esc(d.keyUrl)}" target="_blank" rel="noopener" style="color:#7db8ff">open →</a>` : ""}<br>
+      <b>Step 3 — paste it below</b> (stays in this browser only, like the GitHub PAT) → Save → <b>Step 4 — Test</b>.
+    </div>
+    <div style="display:flex;gap:.35rem;margin-bottom:.4rem"><input id="svKey" type="password" placeholder="${esc(d.placeholder)}" value="${esc(cur.key)}" style="flex-grow:1"><button id="svSave">save</button><button id="svTest">test</button>${cur.ready ? `<button id="svClear">disconnect</button>` : ""}</div>
+    <div id="svMsg" style="font-size:.78rem;min-height:1.2rem"></div>
+    <div id="svStatus" style="font-size:.8rem;margin-top:.2rem">${cur.ready ? `Status: <b style="color:#9fe6a8">● Connected</b> — agents use ${esc(d.name)} automatically, with fallback.` : `Status: <b style="color:#c9a13b">○ Not connected</b> — agents use built-in backends for now.`}</div>`;
+    body.appendChild(wrap);
+    const say = (t, ok) => { const m = wrap.querySelector("#svMsg"); m.textContent = t; m.style.color = ok ? "#9fe6a8" : "#ffb3b3"; };
+    wrap.querySelector("#svSave").onclick = () => {
+      const v = wrap.querySelector("#svKey").value.trim();
+      if (!v) { say("Paste a key first."); return; }
+      if (d.prefix && !v.startsWith(d.prefix)) { say(`Hmm — ${d.name} keys usually start with "${d.prefix}". Saved anyway; Test will confirm.`); }
+      else say("Saved. Now press Test.", true);
+      state.services[d.id] = v; save(); render();
+    };
+    const clr = wrap.querySelector("#svClear");
+    if (clr) clr.onclick = () => { if (!confirm(`Disconnect ${d.name}? Agents fall back to built-ins.`)) return; state.services[d.id] = ""; save(); render(); };
+    wrap.querySelector("#svTest").onclick = async (e) => {
+      const btn = e.target;
+      btn.disabled = true;
+      say("Testing…", true);
+      try {
+        if (d.id === "tavily") {
+          const r = await tavilySearch("what is the capital of France", { maxResults: 1 });
+          say(`✓ Tavily works — answer: "${r.answer.slice(0, 80) || r.results[0].title.slice(0, 80)}"`, true);
+        } else if (d.id === "firecrawl") {
+          const r = await firecrawlArticle("https://example.com");
+          say(`✓ Firecrawl works — got "${r.title.slice(0, 60)}" (${r.text.length} chars, ~1 credit used).`, true);
+        } else {
+          const r = await geminiGenerate("Reply with exactly: OK");
+          say(`✓ Gemini works — replied: "${r.slice(0, 60)}"`, true);
+        }
+        state.setupChecklist["svc-" + d.id] = true; save();
+      } catch (err) { say("⚠ Test failed: " + (err.message || err)); }
+      btn.disabled = false;
+    };
+  };
+  render();
+}
 function renderAll() { applyBranding(); applyLayout(); renderTopbar(); renderRoster(); renderGroup(); renderSide(); renderQuickBar(); }
 
 // debug / test hook
@@ -3992,6 +4228,7 @@ window.__swarm = {
   bridgeSnapshot, buildExternalBrief, processExternalMessage, bridgePollTick,
   githubCfg, githubTestConnection, githubPost, buildGithubBody, githubSlugify, showGithubModal,
   showAccountModal, loadSnapshotIntoState, refreshBackendAccount, initBackendAuth,
+  showServicesModal, tavilySearch, firecrawlArticle, geminiGenerate, servicesCfg, servicesReady,
 };
 
 // ---------------- boot ----------------
